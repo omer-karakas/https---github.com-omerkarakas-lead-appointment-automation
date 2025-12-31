@@ -1,0 +1,389 @@
+{
+  "name": "04 - Auto Follow-up & Reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Schedule Trigger (Every 6h)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM v_leads_needing_followup LIMIT 50",
+        "options": {}
+      },
+      "id": "get-leads-needing-followup",
+      "name": "Get Leads Needing Follow-up",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [460, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "batchSize": 5,
+        "options": {
+          "reset": false
+        }
+      },
+      "id": "split-in-batches",
+      "name": "Split In Batches",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Determine follow-up message based on lead status and history\nconst lead = $input.first().json;\nconst hoursSinceContact = lead.hours_since_contact || 0;\nconst messageCount = lead.message_count || 0;\n\nlet message = '';\nlet followUpType = '';\n\nif (lead.status === 'new' && messageCount === 0) {\n  // First contact\n  followUpType = 'first_contact';\n  message = `Merhaba ${lead.full_name}! 👋\\n\\n${lead.interested_service ? lead.interested_service + ' hizmetimiz için ilgilendiğinizi gördük.' : 'Form doldurduğunuz için teşekkür ederiz!'} \\n\\nSize nasıl yardımcı olabiliriz? 😊`;\n} else if (lead.status === 'contacted' && hoursSinceContact > 24) {\n  // Second follow-up\n  followUpType = 'second_followup';\n  message = `Merhaba ${lead.full_name},\\n\\nDaha önce mesaj attık ama yanıt alamadık. ${lead.interested_service ? lead.interested_service + ' konusunda' : 'Hizmetlerimiz hakkında'} kısa bir görüşme yapmak ister misiniz?\\n\\n15 dakikalık ücretsiz danışma randevusu alabilirsiniz. 📅`;\n} else if (lead.status === 'interested' && hoursSinceContact > 48) {\n  // Interested but no appointment\n  followUpType = 'booking_reminder';\n  message = `Merhaba ${lead.full_name}! 😊\\n\\n${lead.interested_service || 'Hizmetlerimiz'} hakkında konuşmuştuk. Randevu almak için en uygun zamanınız ne zaman?\\n\\nBu hafta için birkaç slotumuz kaldı! 🚀`;\n} else if (lead.status === 'qualified' && !lead.has_appointment) {\n  // Qualified but no appointment yet\n  followUpType = 'urgent_booking';\n  message = `${lead.full_name}, sizin için özel bir fırsat! 🎯\\n\\nBu hafta randevu alırsanız ilk danışmanlık tamamen ücretsiz. Hemen randevu almak ister misiniz?\\n\\nhttps://cal.com/your-booking-link`;\n} else {\n  // Generic follow-up\n  followUpType = 'generic_followup';\n  message = `Merhaba ${lead.full_name},\\n\\nNasılsınız? ${lead.interested_service || 'Hizmetlerimiz'} hakkında bir sorunuz var mı? Yardımcı olmaktan mutluluk duyarız! 😊`;\n}\n\nreturn {\n  json: {\n    lead_id: lead.id,\n    lead_name: lead.full_name,\n    lead_phone: lead.phone,\n    lead_status: lead.status,\n    follow_up_type: followUpType,\n    message: message,\n    hours_since_contact: hoursSinceContact\n  }\n};"
+      },
+      "id": "prepare-followup-message",
+      "name": "Prepare Follow-up Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "amount": 2,
+        "unit": "seconds"
+      },
+      "id": "wait",
+      "name": "Wait (Rate Limiting)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:8080/message/sendText/your-instance",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $credentials.evolutionApiKey }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"number\": \"{{ $json.lead_phone }}\",\n  \"text\": \"{{ $json.message }}\"\n}",
+        "options": {}
+      },
+      "id": "send-followup-whatsapp",
+      "name": "Send Follow-up WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1340, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "2",
+          "name": "Evolution API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "conversations",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "lead_id": "={{ $('Prepare Follow-up Message').item.json.lead_id }}",
+            "message_type": "outgoing",
+            "channel": "whatsapp",
+            "message_content": "={{ $('Prepare Follow-up Message').item.json.message }}",
+            "is_ai_generated": true,
+            "ai_intent": "={{ $('Prepare Follow-up Message').item.json.follow_up_type }}",
+            "delivery_status": "sent",
+            "sent_at": "={{ $now.toISO() }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "save-followup-conversation",
+      "name": "Save Follow-up Conversation",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [1560, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "leads",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "last_contact_date": "={{ $now.toISO() }}",
+            "last_contact_channel": "whatsapp",
+            "next_follow_up_date": "={{ $now.plus({days: 2}).toISO() }}"
+          },
+          "matchingColumns": ["id"],
+          "schema": [
+            {
+              "id": "id",
+              "displayName": "id",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "update-lead-followup",
+      "name": "Update Lead Follow-up Date",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [1780, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "loop-back",
+      "name": "Loop Back",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [2000, 300]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "schedule-appointment-reminders",
+      "name": "Schedule (Appointment Reminders)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 600]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Get appointments needing 24h reminder\nSELECT a.*, l.full_name, l.phone \nFROM appointments a\nJOIN leads l ON a.lead_id = l.id\nWHERE a.status IN ('scheduled', 'confirmed')\n  AND a.is_active = true\n  AND a.reminder_24h_sent = false\n  AND a.appointment_date BETWEEN NOW() + INTERVAL '23 hours' AND NOW() + INTERVAL '25 hours'\n\nUNION ALL\n\n-- Get appointments needing 1h reminder\nSELECT a.*, l.full_name, l.phone \nFROM appointments a\nJOIN leads l ON a.lead_id = l.id\nWHERE a.status IN ('scheduled', 'confirmed')\n  AND a.is_active = true\n  AND a.reminder_1h_sent = false\n  AND a.appointment_date BETWEEN NOW() + INTERVAL '50 minutes' AND NOW() + INTERVAL '70 minutes'",
+        "options": {}
+      },
+      "id": "get-appointments-for-reminders",
+      "name": "Get Appointments for Reminders",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [460, 600],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare reminder message\nconst appointment = $input.first().json;\nconst appointmentDate = new Date(appointment.appointment_date);\nconst now = new Date();\nconst hoursUntil = Math.floor((appointmentDate - now) / (1000 * 60 * 60));\n\nconst formattedDate = appointmentDate.toLocaleDateString('tr-TR', {\n  weekday: 'long',\n  day: 'numeric',\n  month: 'long'\n});\nconst formattedTime = appointmentDate.toLocaleTimeString('tr-TR', {\n  hour: '2-digit',\n  minute: '2-digit'\n});\n\nlet message = '';\nlet reminderType = '';\n\nif (hoursUntil >= 23 && hoursUntil <= 25) {\n  reminderType = '24h';\n  message = `⏰ Hatırlatma!\\n\\nMerhaba ${appointment.full_name},\\n\\nYarın saat ${formattedTime}'de randevunuz var.\\n\\n📅 ${formattedDate}\\n⏱ ${appointment.duration_minutes} dakika\\n${appointment.meeting_url ? '🔗 Toplantı Linki: ' + appointment.meeting_url : ''}\\n\\nHazır olun! Görüşmek üzere 😊`;\n} else if (hoursUntil <= 1) {\n  reminderType = '1h';\n  message = `⏰ Son Hatırlatma!\\n\\nMerhaba ${appointment.full_name},\\n\\n1 saat sonra randevunuz başlıyor! ⏰\\n\\nSaat: ${formattedTime}\\n${appointment.meeting_url ? '🔗 Toplantı Linki: ' + appointment.meeting_url : ''}\\n\\nGörüşmek üzere! 👋`;\n}\n\nreturn {\n  json: {\n    appointment_id: appointment.id,\n    lead_name: appointment.full_name,\n    lead_phone: appointment.phone,\n    reminder_type: reminderType,\n    message: message\n  }\n};"
+      },
+      "id": "prepare-reminder-message",
+      "name": "Prepare Reminder Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 600]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:8080/message/sendText/your-instance",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $credentials.evolutionApiKey }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"number\": \"{{ $json.lead_phone }}\",\n  \"text\": \"{{ $json.message }}\"\n}",
+        "options": {}
+      },
+      "id": "send-reminder-whatsapp",
+      "name": "Send Reminder WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [900, 600],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "2",
+          "name": "Evolution API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "appointments",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "reminder_24h_sent": "={{ $('Prepare Reminder Message').item.json.reminder_type === '24h' }}",
+            "reminder_24h_sent_at": "={{ $('Prepare Reminder Message').item.json.reminder_type === '24h' ? $now.toISO() : null }}",
+            "reminder_1h_sent": "={{ $('Prepare Reminder Message').item.json.reminder_type === '1h' }}",
+            "reminder_1h_sent_at": "={{ $('Prepare Reminder Message').item.json.reminder_type === '1h' ? $now.toISO() : null }}"
+          },
+          "matchingColumns": ["id"],
+          "schema": [
+            {
+              "id": "id",
+              "displayName": "id",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "update-reminder-status",
+      "name": "Update Reminder Status",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [1120, 600],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger (Every 6h)": {
+      "main": [[{"node": "Get Leads Needing Follow-up", "type": "main", "index": 0}]]
+    },
+    "Get Leads Needing Follow-up": {
+      "main": [[{"node": "Split In Batches", "type": "main", "index": 0}]]
+    },
+    "Split In Batches": {
+      "main": [[{"node": "Prepare Follow-up Message", "type": "main", "index": 0}]]
+    },
+    "Prepare Follow-up Message": {
+      "main": [[{"node": "Wait (Rate Limiting)", "type": "main", "index": 0}]]
+    },
+    "Wait (Rate Limiting)": {
+      "main": [[{"node": "Send Follow-up WhatsApp", "type": "main", "index": 0}]]
+    },
+    "Send Follow-up WhatsApp": {
+      "main": [[{"node": "Save Follow-up Conversation", "type": "main", "index": 0}]]
+    },
+    "Save Follow-up Conversation": {
+      "main": [[{"node": "Update Lead Follow-up Date", "type": "main", "index": 0}]]
+    },
+    "Update Lead Follow-up Date": {
+      "main": [[{"node": "Loop Back", "type": "main", "index": 0}]]
+    },
+    "Loop Back": {
+      "main": [[{"node": "Split In Batches", "type": "main", "index": 0}]]
+    },
+    "Schedule (Appointment Reminders)": {
+      "main": [[{"node": "Get Appointments for Reminders", "type": "main", "index": 0}]]
+    },
+    "Get Appointments for Reminders": {
+      "main": [[{"node": "Prepare Reminder Message", "type": "main", "index": 0}]]
+    },
+    "Prepare Reminder Message": {
+      "main": [[{"node": "Send Reminder WhatsApp", "type": "main", "index": 0}]]
+    },
+    "Send Reminder WhatsApp": {
+      "main": [[{"node": "Update Reminder Status", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "createdAt": "2025-12-31T19:00:00.000Z",
+      "updatedAt": "2025-12-31T19:00:00.000Z",
+      "id": "1",
+      "name": "Lead Management"
+    }
+  ],
+  "triggerCount": 2,
+  "updatedAt": "2025-12-31T19:00:00.000Z",
+  "versionId": "1"
+}

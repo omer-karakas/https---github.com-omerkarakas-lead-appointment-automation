@@ -1,0 +1,342 @@
+{
+  "name": "03 - Cal.com Appointment Management",
+  "nodes": [
+    {
+      "parameters": {
+        "events": [
+          "BOOKING_CREATED",
+          "BOOKING_CANCELLED",
+          "BOOKING_RESCHEDULED"
+        ],
+        "version": 2
+      },
+      "id": "calcom-trigger",
+      "name": "Cal.com Trigger",
+      "type": "n8n-nodes-base.calTrigger",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "calcom-webhook",
+      "credentials": {
+        "calApi": {
+          "id": "1",
+          "name": "Cal.com account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, full_name, phone, email FROM leads WHERE phone = $1 OR email = $2 LIMIT 1",
+        "options": {
+          "queryReplacement": "={{ $json.payload.responses?.phone || $json.payload.attendee?.phoneNumber }},={{ $json.payload.responses?.email || $json.payload.attendee?.email }}"
+        }
+      },
+      "id": "find-lead",
+      "name": "Find Lead",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [460, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $('Cal.com Trigger').item.json.triggerEvent }}",
+              "operation": "equals",
+              "value2": "BOOKING_CREATED"
+            }
+          ]
+        }
+      },
+      "id": "check-event-type",
+      "name": "Check Event Type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 1,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "appointments",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "lead_id": "={{ $('Find Lead').item.json.id }}",
+            "calcom_booking_id": "={{ $('Cal.com Trigger').item.json.payload.uid || $('Cal.com Trigger').item.json.payload.id }}",
+            "calcom_event_type_id": "={{ $('Cal.com Trigger').item.json.payload.eventTypeId }}",
+            "calcom_event_type_name": "={{ $('Cal.com Trigger').item.json.payload.title }}",
+            "calcom_uid": "={{ $('Cal.com Trigger').item.json.payload.uid }}",
+            "appointment_date": "={{ $('Cal.com Trigger').item.json.payload.startTime }}",
+            "appointment_end_date": "={{ $('Cal.com Trigger').item.json.payload.endTime }}",
+            "duration_minutes": "={{ Math.floor((new Date($('Cal.com Trigger').item.json.payload.endTime) - new Date($('Cal.com Trigger').item.json.payload.startTime)) / 60000) }}",
+            "timezone": "={{ $('Cal.com Trigger').item.json.payload.timeZone || 'Europe/Istanbul' }}",
+            "location_type": "={{ $('Cal.com Trigger').item.json.payload.location?.type || 'online' }}",
+            "location_value": "={{ $('Cal.com Trigger').item.json.payload.location?.address || $('Cal.com Trigger').item.json.payload.location }}",
+            "meeting_url": "={{ $('Cal.com Trigger').item.json.payload.metadata?.videoCallUrl }}",
+            "attendee_name": "={{ $('Cal.com Trigger').item.json.payload.attendees?.[0]?.name }}",
+            "attendee_email": "={{ $('Cal.com Trigger').item.json.payload.attendees?.[0]?.email }}",
+            "attendee_phone": "={{ $('Cal.com Trigger').item.json.payload.responses?.phone }}",
+            "attendee_notes": "={{ $('Cal.com Trigger').item.json.payload.responses?.notes || $('Cal.com Trigger').item.json.payload.description }}",
+            "status": "scheduled",
+            "confirmation_status": "pending",
+            "integration_data": "={{ JSON.stringify($('Cal.com Trigger').item.json.payload) }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "create-appointment",
+      "name": "Create Appointment",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [900, 200],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "appointments",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "cancelled",
+            "cancelled_at": "={{ $now.toISO() }}",
+            "cancelled_by": "lead",
+            "cancellation_reason": "={{ $('Cal.com Trigger').item.json.payload.cancellationReason || 'Not specified' }}"
+          },
+          "matchingColumns": ["calcom_uid"],
+          "schema": [
+            {
+              "id": "calcom_uid",
+              "displayName": "calcom_uid",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "cancel-appointment",
+      "name": "Cancel Appointment",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [900, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "appointments",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "is_rescheduled": true,
+            "reschedule_count": "={{ $json.reschedule_count + 1 }}",
+            "appointment_date": "={{ $('Cal.com Trigger').item.json.payload.startTime }}",
+            "appointment_end_date": "={{ $('Cal.com Trigger').item.json.payload.endTime }}"
+          },
+          "matchingColumns": ["calcom_uid"],
+          "schema": [
+            {
+              "id": "calcom_uid",
+              "displayName": "calcom_uid",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "reschedule-appointment",
+      "name": "Reschedule Appointment",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [900, 400],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare confirmation message\nconst eventType = $('Cal.com Trigger').item.json.triggerEvent;\nconst leadInfo = $('Find Lead').item.json;\nconst payload = $('Cal.com Trigger').item.json.payload;\n\nconst appointmentDate = new Date(payload.startTime);\nconst formattedDate = appointmentDate.toLocaleDateString('tr-TR', {\n  weekday: 'long',\n  year: 'numeric',\n  month: 'long',\n  day: 'numeric'\n});\nconst formattedTime = appointmentDate.toLocaleTimeString('tr-TR', {\n  hour: '2-digit',\n  minute: '2-digit'\n});\n\nlet message = '';\n\nif (eventType === 'BOOKING_CREATED') {\n  message = `✅ Merhaba ${leadInfo.full_name}!\\n\\nRandevunuz başarıyla oluşturuldu.\\n\\n📅 Tarih: ${formattedDate}\\n🕐 Saat: ${formattedTime}\\n⏱ Süre: ${Math.floor((new Date(payload.endTime) - new Date(payload.startTime)) / 60000)} dakika\\n\\n${payload.metadata?.videoCallUrl ? '🔗 Toplantı Linki: ' + payload.metadata.videoCallUrl : ''}\\n\\n24 saat ve 1 saat öncesinden hatırlatma mesajı göndereceğiz.\\n\\nGörüşmek üzere! 👋`;\n} else if (eventType === 'BOOKING_CANCELLED') {\n  message = `Merhaba ${leadInfo.full_name},\\n\\nRandevunuz iptal edildi.\\n\\nTekrar randevu almak isterseniz bize ulaşabilirsiniz. 😊`;\n} else if (eventType === 'BOOKING_RESCHEDULED') {\n  message = `📅 Randevunuz güncellendi!\\n\\nYeni Tarih: ${formattedDate}\\nYeni Saat: ${formattedTime}\\n\\nGörüşmek üzere ${leadInfo.full_name}! 👋`;\n}\n\nreturn {\n  json: {\n    leadPhone: leadInfo.phone,\n    leadName: leadInfo.full_name,\n    message: message,\n    eventType: eventType\n  }\n};"
+      },
+      "id": "prepare-confirmation-message",
+      "name": "Prepare Confirmation Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:8080/message/sendText/your-instance",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $credentials.evolutionApiKey }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"number\": \"{{ $json.leadPhone }}\",\n  \"text\": \"{{ $json.message }}\"\n}",
+        "options": {}
+      },
+      "id": "send-whatsapp-confirmation",
+      "name": "Send WhatsApp Confirmation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1340, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "2",
+          "name": "Evolution API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "conversations",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "lead_id": "={{ $('Find Lead').item.json.id }}",
+            "message_type": "outgoing",
+            "channel": "whatsapp",
+            "message_content": "={{ $('Prepare Confirmation Message').item.json.message }}",
+            "is_ai_generated": false,
+            "delivery_status": "sent",
+            "sent_at": "={{ $now.toISO() }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "save-confirmation-message",
+      "name": "Save Confirmation Message",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [1560, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Cal.com Trigger": {
+      "main": [[{"node": "Find Lead", "type": "main", "index": 0}]]
+    },
+    "Find Lead": {
+      "main": [[{"node": "Check Event Type", "type": "main", "index": 0}]]
+    },
+    "Check Event Type": {
+      "main": [
+        [{"node": "Create Appointment", "type": "main", "index": 0}],
+        [{"node": "Cancel Appointment", "type": "main", "index": 0}],
+        [{"node": "Reschedule Appointment", "type": "main", "index": 0}]
+      ]
+    },
+    "Create Appointment": {
+      "main": [[{"node": "Prepare Confirmation Message", "type": "main", "index": 0}]]
+    },
+    "Cancel Appointment": {
+      "main": [[{"node": "Prepare Confirmation Message", "type": "main", "index": 0}]]
+    },
+    "Reschedule Appointment": {
+      "main": [[{"node": "Prepare Confirmation Message", "type": "main", "index": 0}]]
+    },
+    "Prepare Confirmation Message": {
+      "main": [[{"node": "Send WhatsApp Confirmation", "type": "main", "index": 0}]]
+    },
+    "Send WhatsApp Confirmation": {
+      "main": [[{"node": "Save Confirmation Message", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "createdAt": "2025-12-31T19:00:00.000Z",
+      "updatedAt": "2025-12-31T19:00:00.000Z",
+      "id": "1",
+      "name": "Lead Management"
+    }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2025-12-31T19:00:00.000Z",
+  "versionId": "1"
+}

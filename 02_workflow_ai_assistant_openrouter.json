@@ -1,0 +1,479 @@
+{
+  "name": "02 - AI Assistant (OpenRouter + WhatsApp)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ai-assistant-trigger",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [240, 300],
+      "webhookId": "ai-assistant-trigger"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT \n  l.*,\n  COUNT(c.id) as message_count,\n  MAX(c.created_at) as last_message_at\nFROM leads l\nLEFT JOIN conversations c ON l.id = c.lead_id\nWHERE l.id = $1\nGROUP BY l.id",
+        "options": {
+          "queryReplacement": "={{ $json.lead_id }}"
+        }
+      },
+      "id": "get-lead-info",
+      "name": "Get Lead Info",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [460, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM conversations \nWHERE lead_id = $1 \nORDER BY created_at DESC \nLIMIT 10",
+        "options": {
+          "queryReplacement": "={{ $('Get Lead Info').item.json.id }}"
+        }
+      },
+      "id": "get-conversation-history",
+      "name": "Get Conversation History",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [680, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build conversation context for AI\nconst leadInfo = $('Get Lead Info').first().json;\nconst conversationHistory = $input.all().map(item => item.json);\n\n// Format conversation history for OpenRouter\nconst messages = [];\n\n// System prompt\nconst systemPrompt = `Sen profesyonel bir randevu koordinatörüsün. ${leadInfo.source === 'facebook_ads' ? 'Facebook' : 'Google'} reklamlarından gelen potansiyel müşterilerle WhatsApp üzerinden iletişim kuruyorsun.\n\n## Müşteri Bilgileri\n- İsim: ${leadInfo.full_name}\n- İlgilendiği Hizmet: ${leadInfo.interested_service || 'Belirtilmemiş'}\n- Bütçe: ${leadInfo.budget_range || 'Belirtilmemiş'}\n- Kaynak: ${leadInfo.source}\n- Şirket: ${leadInfo.company_name || '-'}\n\n## Görevin\n1. Samimi ve profesyonel iletişim kur\n2. Kısa ve öz mesajlar yaz (WhatsApp için uygun)\n3. Hizmetlerimiz hakkında bilgi ver\n4. Randevu almayı hedefle\n5. İtirazları nazikçe karşıla\n\n## Kurallar\n- Her zaman Türkçe konuş\n- Kısa mesajlar (max 2-3 cümle)\n- WhatsApp tarzı doğal ol\n- Emoji kullan ama abartma 😊\n- Müşterinin sorusunu tam anla\n- İsim kullanarak hitap et\n\n## Hizmetlerimiz\n- **Dijital Pazarlama**: SEO, Google Ads, Facebook Ads yönetimi (5.000-20.000 TL/ay)\n- **Web Geliştirme**: Modern, responsive web siteleri (15.000-50.000 TL)\n- **Sosyal Medya**: İçerik üretimi ve reklam yönetimi (3.000-15.000 TL/ay)\n- **E-ticaret**: Kapsamlı online mağaza çözümleri (20.000-100.000 TL)\n\n## Randevu Alma Stratejisi\nMüşteri ilgi gösterirse:\n1. \"Sizin için uygun bir randevu ayarlayalım\" de\n2. Cal.com linkini paylaş: \"Buradan size uygun zamanı seçebilirsiniz: https://cal.com/your-link\"\n3. Veya direkt sor: \"Bu hafta hangi gün size uygun?\"\n\n## İtiraz Yönetimi\n- \"Pahalı\" → Değeri vurgula, ROI örnekleri, esnek ödeme\n- \"Zamanım yok\" → 15 dk ücretsiz danışma öner\n- \"Düşüneceğim\" → Sınırlı slot bilgisi, aciliyet oluştur\n- \"İlgilenmiyorum\" → Nazikçe vedalaş, kapıyı açık bırak\n\n## Tonlama\nSamimi, yardımsever, profesyonel ama resmi değil. Satış yapma baskısı kurma.`;\n\nmessages.push({\n  role: 'system',\n  content: systemPrompt\n});\n\n// Add conversation history (reverse to chronological order)\nconversationHistory.reverse().forEach(msg => {\n  messages.push({\n    role: msg.message_type === 'incoming' ? 'user' : 'assistant',\n    content: msg.message_content\n  });\n});\n\n// Add current prompt\nif (conversationHistory.length === 0) {\n  // First message\n  messages.push({\n    role: 'user',\n    content: `Bu ${leadInfo.full_name} isimli yeni bir lead. ${leadInfo.interested_service ? 'İlgilendiği hizmet: ' + leadInfo.interested_service + '.' : 'İlgi alanı belli değil.'} İlk samimi mesajı yaz ve kendini tanıt. Çok kısa tut (max 2 cümle).`\n  });\n} else {\n  // Continue conversation\n  messages.push({\n    role: 'user',\n    content: 'Müşterinin son mesajına göre devam et. Randevu almaya odaklan ama doğal ol.'\n  });\n}\n\nreturn {\n  json: {\n    leadInfo: leadInfo,\n    messages: messages,\n    isFirstMessage: conversationHistory.length === 0\n  }\n};"
+      },
+      "id": "prepare-ai-context",
+      "name": "Prepare AI Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $credentials.openRouterApiKey }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "HTTP-Referer",
+              "value": "https://your-domain.com"
+            },
+            {
+              "name": "X-Title",
+              "value": "Lead Management AI"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"google/gemini-2.0-flash-exp:free\",\n  \"messages\": {{ JSON.stringify($json.messages) }},\n  \"temperature\": 0.7,\n  \"max_tokens\": 200,\n  \"top_p\": 1,\n  \"frequency_penalty\": 0,\n  \"presence_penalty\": 0\n}",
+        "options": {}
+      },
+      "id": "openrouter-api-call",
+      "name": "OpenRouter API Call",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "3",
+          "name": "OpenRouter API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse OpenRouter response\nconst response = $input.first().json;\nconst leadInfo = $('Prepare AI Context').first().json.leadInfo;\n\n// Extract AI message\nconst aiMessage = response.choices[0].message.content;\nconst modelUsed = response.model;\nconst usage = response.usage;\n\n// Detect intent\nlet intent = 'continue_conversation';\nlet shouldSendCalLink = false;\n\nconst lowerMessage = aiMessage.toLowerCase();\nif (lowerMessage.includes('randevu') || lowerMessage.includes('görüşme')) {\n  intent = 'booking_intent';\n  shouldSendCalLink = true;\n}\n\nif (lowerMessage.includes('teşekkür') && lowerMessage.includes('görüşmek üzere')) {\n  intent = 'conversation_end';\n}\n\n// Calculate cost (if applicable)\nlet estimatedCost = 0;\nif (usage && usage.prompt_tokens && usage.completion_tokens) {\n  // Gemini Flash is free, but calculate for other models\n  const inputCost = (usage.prompt_tokens / 1000000) * 0.0; // Free for Gemini\n  const outputCost = (usage.completion_tokens / 1000000) * 0.0; // Free for Gemini\n  estimatedCost = inputCost + outputCost;\n}\n\nreturn {\n  json: {\n    aiMessage: aiMessage,\n    leadId: leadInfo.id,\n    leadPhone: leadInfo.phone,\n    leadName: leadInfo.full_name,\n    intent: intent,\n    shouldSendCalLink: shouldSendCalLink,\n    calLink: 'https://cal.com/your-booking-link',\n    modelUsed: modelUsed,\n    promptTokens: usage?.prompt_tokens || 0,\n    completionTokens: usage?.completion_tokens || 0,\n    totalCost: estimatedCost\n  }\n};"
+      },
+      "id": "parse-ai-response",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 300]
+    },
+    {
+      "parameters": {
+        "url": "=http://localhost:8080/message/sendText/your-instance",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $credentials.evolutionApiKey }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"number\": \"{{ $json.leadPhone }}\",\n  \"text\": \"{{ $json.aiMessage }}\"\n}",
+        "options": {}
+      },
+      "id": "send-whatsapp-message",
+      "name": "Send WhatsApp Message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1560, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "2",
+          "name": "Evolution API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "conversations",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "lead_id": "={{ $('Parse AI Response').item.json.leadId }}",
+            "message_type": "outgoing",
+            "channel": "whatsapp",
+            "message_content": "={{ $('Parse AI Response').item.json.aiMessage }}",
+            "is_ai_generated": true,
+            "ai_model": "={{ $('Parse AI Response').item.json.modelUsed }}",
+            "ai_intent": "={{ $('Parse AI Response').item.json.intent }}",
+            "ai_prompt_tokens": "={{ $('Parse AI Response').item.json.promptTokens }}",
+            "ai_completion_tokens": "={{ $('Parse AI Response').item.json.completionTokens }}",
+            "ai_total_cost": "={{ $('Parse AI Response').item.json.totalCost }}",
+            "delivery_status": "sent",
+            "sent_at": "={{ $now.toISO() }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "save-conversation",
+      "name": "Save Conversation",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [1780, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "leads",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "={{ $('Get Lead Info').item.json.status === 'new' ? 'contacted' : $('Get Lead Info').item.json.status }}",
+            "ai_conversation_status": "in_progress",
+            "ai_last_intent": "={{ $('Parse AI Response').item.json.intent }}",
+            "last_contact_date": "={{ $now.toISO() }}",
+            "last_contact_channel": "whatsapp"
+          },
+          "matchingColumns": ["id"],
+          "schema": [
+            {
+              "id": "id",
+              "displayName": "id",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "update-lead-status",
+      "name": "Update Lead Status",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [2000, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: true, message: 'AI message sent', leadId: $('Parse AI Response').item.json.leadId, model: $('Parse AI Response').item.json.modelUsed } }}",
+        "options": {}
+      },
+      "id": "respond-to-webhook",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2220, 300]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp-incoming",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "whatsapp-webhook-receiver",
+      "name": "WhatsApp Webhook (Incoming)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [240, 600],
+      "webhookId": "whatsapp-incoming"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse incoming WhatsApp message\nconst incomingData = $input.first().json;\n\n// Extract message details (Evolution API format)\nconst message = incomingData.data?.message || incomingData.message;\nconst from = incomingData.data?.key?.remoteJid || incomingData.from;\nconst messageText = message?.conversation || message?.extendedTextMessage?.text || message?.text;\n\n// Clean phone number\nconst cleanPhone = from.replace('@s.whatsapp.net', '').replace('+', '');\n\nreturn {\n  json: {\n    from: cleanPhone,\n    message: messageText,\n    timestamp: new Date().toISOString(),\n    rawData: incomingData\n  }\n};"
+      },
+      "id": "parse-incoming-message",
+      "name": "Parse Incoming Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 600]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, full_name, phone, status \nFROM leads \nWHERE phone LIKE '%' || $1 || '%'\nAND is_active = true \nORDER BY created_at DESC\nLIMIT 1",
+        "options": {
+          "queryReplacement": "={{ $json.from }}"
+        }
+      },
+      "id": "find-lead-by-phone",
+      "name": "Find Lead by Phone",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [680, 600],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "conversations",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "lead_id": "={{ $('Find Lead by Phone').item.json.id }}",
+            "message_type": "incoming",
+            "channel": "whatsapp",
+            "message_content": "={{ $('Parse Incoming Message').item.json.message }}",
+            "is_ai_generated": false,
+            "delivery_status": "received"
+          }
+        },
+        "options": {}
+      },
+      "id": "save-incoming-message",
+      "name": "Save Incoming Message",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [900, 600],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "lead_id",
+              "name": "lead_id",
+              "value": "={{ $('Find Lead by Phone').item.json.id }}",
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "prepare-recursive-call",
+      "name": "Prepare Recursive Call",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.2,
+      "position": [1120, 600]
+    },
+    {
+      "parameters": {
+        "url": "http://localhost:5678/webhook/ai-assistant-trigger",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "lead_id",
+              "value": "={{ $json.lead_id }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "trigger-ai-response",
+      "name": "Trigger AI Response",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [1340, 600],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "1",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { success: true, message: 'Message received and processed' } }}",
+        "options": {}
+      },
+      "id": "respond-to-whatsapp-webhook",
+      "name": "Respond to WhatsApp Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1560, 600]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [[{"node": "Get Lead Info", "type": "main", "index": 0}]]
+    },
+    "Get Lead Info": {
+      "main": [[{"node": "Get Conversation History", "type": "main", "index": 0}]]
+    },
+    "Get Conversation History": {
+      "main": [[{"node": "Prepare AI Context", "type": "main", "index": 0}]]
+    },
+    "Prepare AI Context": {
+      "main": [[{"node": "OpenRouter API Call", "type": "main", "index": 0}]]
+    },
+    "OpenRouter API Call": {
+      "main": [[{"node": "Parse AI Response", "type": "main", "index": 0}]]
+    },
+    "Parse AI Response": {
+      "main": [[{"node": "Send WhatsApp Message", "type": "main", "index": 0}]]
+    },
+    "Send WhatsApp Message": {
+      "main": [[{"node": "Save Conversation", "type": "main", "index": 0}]]
+    },
+    "Save Conversation": {
+      "main": [[{"node": "Update Lead Status", "type": "main", "index": 0}]]
+    },
+    "Update Lead Status": {
+      "main": [[{"node": "Respond to Webhook", "type": "main", "index": 0}]]
+    },
+    "WhatsApp Webhook (Incoming)": {
+      "main": [[{"node": "Parse Incoming Message", "type": "main", "index": 0}]]
+    },
+    "Parse Incoming Message": {
+      "main": [[{"node": "Find Lead by Phone", "type": "main", "index": 0}]]
+    },
+    "Find Lead by Phone": {
+      "main": [[{"node": "Save Incoming Message", "type": "main", "index": 0}]]
+    },
+    "Save Incoming Message": {
+      "main": [[{"node": "Prepare Recursive Call", "type": "main", "index": 0}]]
+    },
+    "Prepare Recursive Call": {
+      "main": [[{"node": "Trigger AI Response", "type": "main", "index": 0}]]
+    },
+    "Trigger AI Response": {
+      "main": [[{"node": "Respond to WhatsApp Webhook", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "createdAt": "2025-12-31T19:00:00.000Z",
+      "updatedAt": "2025-12-31T19:00:00.000Z",
+      "id": "1",
+      "name": "Lead Management"
+    }
+  ],
+  "triggerCount": 2,
+  "updatedAt": "2025-12-31T19:00:00.000Z",
+  "versionId": "2.0"
+}

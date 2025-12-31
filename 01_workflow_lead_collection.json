@@ -1,0 +1,353 @@
+{
+  "name": "01 - Lead Collection (Facebook Ads)",
+  "nodes": [
+    {
+      "parameters": {
+        "events": [
+          "newLead"
+        ],
+        "page": {
+          "__rl": true,
+          "value": "",
+          "mode": "list"
+        },
+        "form": {
+          "__rl": true,
+          "value": "",
+          "mode": "list"
+        },
+        "options": {
+          "simplifyOutput": true
+        }
+      },
+      "id": "facebook-lead-ads-trigger",
+      "name": "Facebook Lead Ads",
+      "type": "n8n-nodes-base.facebookLeadAdsTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ],
+      "webhookId": "your-unique-webhook-id",
+      "credentials": {
+        "facebookLeadAdsOAuth2Api": {
+          "id": "1",
+          "name": "Facebook Lead Ads account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Check if lead already exists\nSELECT id FROM leads WHERE facebook_lead_id = $1 OR phone = $2 LIMIT 1",
+        "options": {
+          "queryReplacement": "={{ $json.id }},={{ $json.phone }}"
+        }
+      },
+      "id": "check-duplicate-lead",
+      "name": "Check Duplicate Lead",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        460,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.length }}",
+              "operation": "equal",
+              "value2": 0
+            }
+          ]
+        }
+      },
+      "id": "is-new-lead",
+      "name": "Is New Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "leads",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "facebook_lead_id": "={{ $('Facebook Lead Ads').item.json.id }}",
+            "full_name": "={{ $('Facebook Lead Ads').item.json.full_name || $('Facebook Lead Ads').item.json.name }}",
+            "phone": "={{ $('Facebook Lead Ads').item.json.phone_number || $('Facebook Lead Ads').item.json.phone }}",
+            "email": "={{ $('Facebook Lead Ads').item.json.email }}",
+            "source": "facebook_ads",
+            "campaign_name": "={{ $('Facebook Lead Ads').item.json.campaign_name }}",
+            "ad_set_name": "={{ $('Facebook Lead Ads').item.json.adset_name }}",
+            "ad_name": "={{ $('Facebook Lead Ads').item.json.ad_name }}",
+            "interested_service": "={{ $('Facebook Lead Ads').item.json.interested_in || $('Facebook Lead Ads').item.json.service }}",
+            "budget_range": "={{ $('Facebook Lead Ads').item.json.budget }}",
+            "business_type": "={{ $('Facebook Lead Ads').item.json.business_type }}",
+            "company_name": "={{ $('Facebook Lead Ads').item.json.company_name }}",
+            "custom_fields": "={{ JSON.stringify($('Facebook Lead Ads').item.json) }}",
+            "status": "new",
+            "lead_score": "={{ Math.min(100, Math.max(0, ($('Facebook Lead Ads').item.json.email ? 30 : 0) + ($('Facebook Lead Ads').item.json.phone ? 40 : 0) + ($('Facebook Lead Ads').item.json.budget ? 30 : 0))) }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "insert-new-lead",
+      "name": "Insert New Lead",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        900,
+        200
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "leads",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "last_activity_at": "={{ $now.toISO() }}",
+            "updated_at": "={{ $now.toISO() }}"
+          },
+          "matchingColumns": [
+            "facebook_lead_id"
+          ],
+          "schema": [
+            {
+              "id": "facebook_lead_id",
+              "displayName": "facebook_lead_id",
+              "required": false,
+              "defaultMatch": true,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "update-existing-lead",
+      "name": "Update Existing Lead",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        900,
+        400
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $('SplitInBatches').isCompleted ? '' : 'http://localhost:5678/webhook/ai-assistant-trigger' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": []
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "trigger-ai-assistant",
+      "name": "Trigger AI Assistant",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1120,
+        200
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "1",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "lead_id",
+              "name": "lead_id",
+              "value": "={{ $json.id }}",
+              "type": "number"
+            },
+            {
+              "id": "full_name",
+              "name": "full_name",
+              "value": "={{ $json.full_name }}",
+              "type": "string"
+            },
+            {
+              "id": "phone",
+              "name": "phone",
+              "value": "={{ $json.phone }}",
+              "type": "string"
+            },
+            {
+              "id": "source",
+              "name": "source",
+              "value": "facebook_ads",
+              "type": "string"
+            },
+            {
+              "id": "interested_service",
+              "name": "interested_service",
+              "value": "={{ $json.interested_service }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "prepare-webhook-data",
+      "name": "Prepare Webhook Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.2,
+      "position": [
+        1120,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Facebook Lead Ads": {
+      "main": [
+        [
+          {
+            "node": "Check Duplicate Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Duplicate Lead": {
+      "main": [
+        [
+          {
+            "node": "Is New Lead?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is New Lead?": {
+      "main": [
+        [
+          {
+            "node": "Insert New Lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Existing Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert New Lead": {
+      "main": [
+        [
+          {
+            "node": "Prepare Webhook Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Webhook Data": {
+      "main": [
+        [
+          {
+            "node": "Trigger AI Assistant",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "createdAt": "2025-12-31T19:00:00.000Z",
+      "updatedAt": "2025-12-31T19:00:00.000Z",
+      "id": "1",
+      "name": "Lead Management"
+    }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2025-12-31T19:00:00.000Z",
+  "versionId": "1"
+}

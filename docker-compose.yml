@@ -1,0 +1,291 @@
+version: '3.8'
+
+services:
+  # ================================================
+  # PostgreSQL Database
+  # ================================================
+  postgres:
+    image: postgres:15-alpine
+    container_name: lead-management-postgres
+    restart: always
+    environment:
+      POSTGRES_DB: lead_management
+      POSTGRES_USER: n8n_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ChangeThisSecurePassword123!}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database_schema.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - lead-management-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U n8n_user -d lead_management"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+
+  # ================================================
+  # N8n Workflow Automation
+  # ================================================
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: lead-management-n8n
+    restart: always
+    environment:
+      # Database
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: lead_management_n8n
+      DB_POSTGRESDB_USER: n8n_user
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD:-ChangeThisSecurePassword123!}
+      
+      # N8n Configuration
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PORT: 5678
+      N8N_PROTOCOL: ${N8N_PROTOCOL:-http}
+      WEBHOOK_URL: ${WEBHOOK_URL:-http://localhost:5678/}
+      
+      # Security
+      N8N_BASIC_AUTH_ACTIVE: ${N8N_BASIC_AUTH_ACTIVE:-true}
+      N8N_BASIC_AUTH_USER: ${N8N_BASIC_AUTH_USER:-admin}
+      N8N_BASIC_AUTH_PASSWORD: ${N8N_BASIC_AUTH_PASSWORD:-admin123}
+      
+      # Execution
+      EXECUTIONS_PROCESS: main
+      EXECUTIONS_TIMEOUT: 300
+      EXECUTIONS_TIMEOUT_MAX: 600
+      
+      # Data Retention
+      EXECUTIONS_DATA_SAVE_ON_ERROR: all
+      EXECUTIONS_DATA_SAVE_ON_SUCCESS: all
+      EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS: true
+      EXECUTIONS_DATA_PRUNE: true
+      EXECUTIONS_DATA_MAX_AGE: 168  # 7 days
+      
+      # Timezone
+      GENERIC_TIMEZONE: Europe/Istanbul
+      TZ: Europe/Istanbul
+      
+      # External Secrets (for credentials)
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-n8n-encryption-key-change-this}
+    ports:
+      - "5678:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./workflows:/home/node/.n8n/workflows:ro
+    networks:
+      - lead-management-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:5678/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 768M
+
+  # ================================================
+  # Cal.com Appointment Scheduling
+  # ================================================
+  calcom:
+    image: calcom/cal.com:latest
+    container_name: lead-management-calcom
+    restart: always
+    environment:
+      # Database
+      DATABASE_URL: postgresql://n8n_user:${POSTGRES_PASSWORD:-ChangeThisSecurePassword123!}@postgres:5432/calcom
+      
+      # Cal.com Configuration
+      NEXT_PUBLIC_WEBAPP_URL: ${CALCOM_URL:-http://localhost:3000}
+      NEXTAUTH_URL: ${CALCOM_URL:-http://localhost:3000}
+      NEXTAUTH_SECRET: ${CALCOM_NEXTAUTH_SECRET:-cal-nextauth-secret-change-this-32-chars}
+      CALENDSO_ENCRYPTION_KEY: ${CALCOM_ENCRYPTION_KEY:-cal-encryption-key-change-this-32-chars}
+      
+      # Email (Optional - configure for production)
+      EMAIL_FROM: ${EMAIL_FROM:-noreply@yourdomain.com}
+      EMAIL_SERVER_HOST: ${EMAIL_SERVER_HOST:-smtp.gmail.com}
+      EMAIL_SERVER_PORT: ${EMAIL_SERVER_PORT:-587}
+      EMAIL_SERVER_USER: ${EMAIL_SERVER_USER:-your-email@gmail.com}
+      EMAIL_SERVER_PASSWORD: ${EMAIL_SERVER_PASSWORD:-your-app-password}
+      
+      # Timezone
+      NEXT_PUBLIC_TIMEZONE: Europe/Istanbul
+      
+      # Features
+      NEXT_PUBLIC_DISABLE_SIGNUP: false
+      CRON_ENABLE_SCHEDULE: true
+    ports:
+      - "3000:3000"
+    volumes:
+      - calcom_data:/calcom/apps/web/.next
+    networks:
+      - lead-management-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+
+  # ================================================
+  # Evolution API (WhatsApp)
+  # ================================================
+  evolution-api:
+    image: atendai/evolution-api:latest
+    container_name: lead-management-evolution
+    restart: always
+    environment:
+      # Server
+      SERVER_TYPE: http
+      SERVER_PORT: 8080
+      SERVER_URL: ${EVOLUTION_URL:-http://localhost:8080}
+      
+      # Authentication
+      AUTHENTICATION_TYPE: apikey
+      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:-Evolution-API-Key-Change-This}
+      AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: true
+      
+      # Database (PostgreSQL)
+      DATABASE_ENABLED: true
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://n8n_user:${POSTGRES_PASSWORD:-ChangeThisSecurePassword123!}@postgres:5432/evolution
+      DATABASE_SAVE_DATA_INSTANCE: true
+      DATABASE_SAVE_DATA_NEW_MESSAGE: true
+      DATABASE_SAVE_MESSAGE_UPDATE: true
+      DATABASE_SAVE_DATA_CONTACTS: true
+      DATABASE_SAVE_DATA_CHATS: true
+      
+      # Webhooks
+      WEBHOOK_GLOBAL_ENABLED: true
+      WEBHOOK_GLOBAL_URL: ${N8N_WEBHOOK_URL:-http://n8n:5678/webhook/whatsapp-incoming}
+      WEBHOOK_GLOBAL_WEBHOOK_BY_EVENTS: true
+      
+      # QR Code
+      QRCODE_LIMIT: 30
+      QRCODE_COLOR: '#000000'
+      
+      # Instance
+      INSTANCE_EXPIRATION_TIME: 0
+      
+      # Storage
+      STORE_MESSAGES: false
+      STORE_MESSAGE_UP: false
+      STORE_CONTACTS: true
+      STORE_CHATS: true
+      
+      # Logs
+      LOG_LEVEL: ERROR
+      LOG_COLOR: true
+      
+      # Cleanup
+      CLEAN_STORE_CLEANING_INTERVAL: 3600
+      CLEAN_STORE_MESSAGES: true
+      CLEAN_STORE_MESSAGE_UP: true
+      CLEAN_STORE_CONTACTS: true
+      CLEAN_STORE_CHATS: true
+    ports:
+      - "8080:8080"
+    volumes:
+      - evolution_data:/evolution/instances
+      - evolution_store:/evolution/store
+    networks:
+      - lead-management-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/instance/fetchInstances"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 384M
+
+  # ================================================
+  # Nginx Reverse Proxy (Optional)
+  # ================================================
+  nginx:
+    image: nginx:alpine
+    container_name: lead-management-nginx
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+      - nginx_logs:/var/log/nginx
+    networks:
+      - lead-management-network
+    depends_on:
+      - n8n
+      - calcom
+      - evolution-api
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # ================================================
+  # Redis Cache (Optional - for scaling)
+  # ================================================
+  # redis:
+  #   image: redis:7-alpine
+  #   container_name: lead-management-redis
+  #   restart: always
+  #   command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-redis-password}
+  #   ports:
+  #     - "6379:6379"
+  #   volumes:
+  #     - redis_data:/data
+  #   networks:
+  #     - lead-management-network
+  #   healthcheck:
+  #     test: ["CMD", "redis-cli", "ping"]
+  #     interval: 10s
+  #     timeout: 5s
+  #     retries: 5
+
+networks:
+  lead-management-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+    driver: local
+  n8n_data:
+    driver: local
+  calcom_data:
+    driver: local
+  evolution_data:
+    driver: local
+  evolution_store:
+    driver: local
+  nginx_logs:
+    driver: local
+  # redis_data:
+  #   driver: local
